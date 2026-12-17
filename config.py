@@ -57,16 +57,18 @@ NOMBRE_HOJA_DEVOCIONALES_TUTOR = "DEVO"
 #                      usa esta categoría ("Grupo" volvió a ser
 #                      obligatoria: es la que se usa para filtrar por
 #                      C11/C21, ver infrastructure/excel/layout_moodle.filtrar_por_grupo).
+# OJO: el orden de este diccionario es el orden en que aparecen las columnas
+# en el reporte final (no el orden del archivo de Moodle).
 COLUMNAS_NOTAS_MOODLE = {
     "nombre":        {"patrones": ["nombre"],               "descartar": False, "condicional": None,     "clave_final": "Nombre"},
     "apellidos":     {"patrones": ["apellido"],              "descartar": False, "condicional": None,     "clave_final": "Apellidos"},
     "dni":           {"patrones": ["nombre de usuario"],     "descartar": False, "condicional": None,     "clave_final": "DNI"},
+    "telefono":      {"patrones": ["tel"],                   "descartar": False, "condicional": None,     "clave_final": "Celular"},
     "correo":        {"patrones": ["direcci", "correo"],     "descartar": True,  "condicional": None,     "clave_final": None},
-    "telefono":      {"patrones": ["tel"],                   "descartar": True,  "condicional": None,     "clave_final": None},
     "grupo":         {"patrones": ["grupo"],                 "descartar": False, "condicional": None,     "clave_final": "Grupo"},
     "asistencia_av": {"patrones": ["asistencia"],             "descartar": False, "condicional": None,     "clave_final": "Asistencia AV"},
-    "tf_av":         {"patrones": ["tarea final", "trabajo final"], "descartar": False, "condicional": "opcional", "clave_final": "TF (AV)"},
     "ef_av":         {"patrones": ["examen final"],           "descartar": False, "condicional": "opcional", "clave_final": "EF (AV)"},
+    "tf_av":         {"patrones": ["tarea final", "trabajo final"], "descartar": False, "condicional": "opcional", "clave_final": "TF (AV)"},
     "total_av":      {"patrones": ["total del curso"],        "descartar": True,  "condicional": None,     "clave_final": None},
     "ultima_descarga": {"patrones": ["última descarga", "ultima descarga"], "descartar": True, "condicional": None, "clave_final": None},
 }

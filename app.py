@@ -32,6 +32,9 @@ from domain.curso import ConfiguracionCurso
 from domain.excepciones import CheckReportError
 from application.pipeline import ejecutar_pipeline
 
+import truststore
+truststore.inject_into_ssl()
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 

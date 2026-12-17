@@ -1,0 +1,190 @@
+diff --git a/config.py b/config.py
+index 297b1c7..d02b22a 100644
+--- a/config.py
++++ b/config.py
+@@ -63,16 +63,18 @@ NOMBRE_HOJA_DEVOCIONALES_TUTOR = "DEVO"
+ #                      usa esta categoría ("Grupo" volvió a ser
+ #                      obligatoria: es la que se usa para filtrar por
+ #                      C11/C21, ver infrastructure/excel/layout_moodle.filtrar_por_grupo).
++# OJO: el orden de este diccionario es el orden en que aparecen las columnas
++# en el reporte final (no el orden del archivo de Moodle).
+ COLUMNAS_NOTAS_MOODLE = {
+     "nombre":        {"patrones": ["nombre"],               "descartar": False, "condicional": None,     "clave_final": "Nombre"},
+     "apellidos":     {"patrones": ["apellido"],              "descartar": False, "condicional": None,     "clave_final": "Apellidos"},
+     "dni":           {"patrones": ["nombre de usuario"],     "descartar": False, "condicional": None,     "clave_final": "DNI"},
++    "telefono":      {"patrones": ["tel"],                   "descartar": False, "condicional": None,     "clave_final": "Celular"},
+     "correo":        {"patrones": ["direcci", "correo"],     "descartar": True,  "condicional": None,     "clave_final": None},
+-    "telefono":      {"patrones": ["tel"],                   "descartar": True,  "condicional": None,     "clave_final": None},
+     "grupo":         {"patrones": ["grupo"],                 "descartar": False, "condicional": None,     "clave_final": "Grupo"},
+     "asistencia_av": {"patrones": ["asistencia"],             "descartar": False, "condicional": None,     "clave_final": "Asistencia AV"},
+-    "tf_av":         {"patrones": ["tarea final", "trabajo final"], "descartar": False, "condicional": "opcional", "clave_final": "TF (AV)"},
+     "ef_av":         {"patrones": ["examen final"],           "descartar": False, "condicional": "opcional", "clave_final": "EF (AV)"},
++    "tf_av":         {"patrones": ["tarea final", "trabajo final"], "descartar": False, "condicional": "opcional", "clave_final": "TF (AV)"},
+     "total_av":      {"patrones": ["total del curso"],        "descartar": True,  "condicional": None,     "clave_final": None},
+     "ultima_descarga": {"patrones": ["última descarga", "ultima descarga"], "descartar": True, "condicional": None, "clave_final": None},
+ }
+diff --git a/domain/celular.py b/domain/celular.py
+new file mode 100644
+index 0000000..c928c4a
+--- /dev/null
++++ b/domain/celular.py
+@@ -0,0 +1,39 @@
++"""Número de celular de un alumno, tal como llega del Excel de Moodle."""
++from __future__ import annotations
++
++import math
++
++
++class Celular:
++    """Texto limpio de un celular para mostrarlo en el reporte.
++
++    Excel/pandas entregan este dato con tipos distintos según la columna:
++    texto ("987654321"), entero (987654321), decimal (987654321.0, cuando
++    la columna tiene celdas vacías) o vacío (nan). Mostrarlo tal cual
++    produciría "987654321.0" o "nan" en el reporte.
++
++    Es solo para MOSTRAR: no valida el formato ni se usa para cruzar
++    alumnos (la llave de cruce es el DNI).
++    """
++
++    _PLACEHOLDERS = {"", "-", "nan", "none"}
++
++    def __init__(self, texto: str) -> None:
++        self._texto = texto
++
++    @classmethod
++    def desde_celda(cls, valor) -> "Celular":
++        if valor is None or (isinstance(valor, float) and math.isnan(valor)):
++            return cls("")
++        texto = str(valor).strip()
++        if texto.lower() in cls._PLACEHOLDERS:
++            return cls("")
++        if texto.endswith(".0"):
++            texto = texto[:-2]
++        return cls(texto)
++
++    def __str__(self) -> str:
++        return self._texto
++
++    def __bool__(self) -> bool:
++        return bool(self._texto)
+diff --git a/infrastructure/excel/layout_moodle.py b/infrastructure/excel/layout_moodle.py
+index 210a23b..f8fef38 100644
+--- a/infrastructure/excel/layout_moodle.py
++++ b/infrastructure/excel/layout_moodle.py
+@@ -23,6 +23,7 @@ import unicodedata
+ import pandas as pd
+ 
+ import config
++from domain.celular import Celular
+ from infrastructure.dni import normalizar_dni
+ # Re-exportada: el resto del proyecto y los tests siguen importando
+ # `from infrastructure.excel.layout_moodle import LayoutMoodleError`.
+@@ -102,6 +103,7 @@ def aplicar_layout_notas(df_notas: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+ 
+     df = df[list(columnas_finales.keys())].rename(columns=columnas_finales)
+     df["DNI"] = normalizar_dni(df["DNI"])
++    df["Celular"] = df["Celular"].map(lambda valor: str(Celular.desde_celda(valor)))
+     logger.info(
+         "Layout de notas aplicado. Columnas finales: %s | Indicadores detectados: %s",
+         list(df.columns), indicadores,
+diff --git a/tests/conftest.py b/tests/conftest.py
+index 2ab78df..f849f56 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -46,7 +46,7 @@ def _construir_notas_xlsx(alumnos: list[dict], con_tf: bool, con_ef: bool) -> by
+ 
+     for a in alumnos:
+         fila = [a["nombre"], a["apellidos"], int(a["dni"]), f"{a['dni']}@correo.com",
+-                "999999999", a.get("grupo", "C11"), a["asistencia"]]
++                a.get("celular", "999999999"), a.get("grupo", "C11"), a["asistencia"]]
+         if con_tf:
+             fila.append(a.get("tf", 0))
+         if con_ef:
+diff --git a/tests/test_celular.py b/tests/test_celular.py
+new file mode 100644
+index 0000000..9a3d810
+--- /dev/null
++++ b/tests/test_celular.py
+@@ -0,0 +1,30 @@
++"""Tests de domain/celular.py: el celular llega de Excel con tipos muy
++distintos (texto, entero, decimal, vacío) y en el reporte debe mostrarse
++siempre como texto limpio, sin '.0' ni 'nan'."""
++import math
++
++import pytest
++
++from domain.celular import Celular
++
++
++class TestCelularDesdeCelda:
++    @pytest.mark.parametrize("crudo,esperado", [
++        ("987654321", "987654321"),         # texto
++        (987654321, "987654321"),           # entero (Excel guardó un número)
++        (987654321.0, "987654321"),         # decimal (pandas, si la columna tiene vacíos)
++        ("987654321.0", "987654321"),
++        ("  987 654 321 ", "987 654 321"),  # se respeta cómo lo escribieron, solo se recorta
++        ("+51 987654321", "+51 987654321"),
++    ])
++    def test_normaliza_a_texto_sin_decoracion_de_excel(self, crudo, esperado):
++        assert str(Celular.desde_celda(crudo)) == esperado
++
++    @pytest.mark.parametrize("vacio", [None, "", "  ", "-", math.nan, float("nan")])
++    def test_vacio_o_placeholder_da_texto_vacio_y_no_nan(self, vacio):
++        celular = Celular.desde_celda(vacio)
++        assert str(celular) == ""
++        assert not celular
++
++    def test_con_numero_es_verdadero(self):
++        assert Celular.desde_celda("987654321")
+diff --git a/tests/test_layout_moodle.py b/tests/test_layout_moodle.py
+index 80834de..d77e876 100644
+--- a/tests/test_layout_moodle.py
++++ b/tests/test_layout_moodle.py
+@@ -88,3 +88,46 @@ class TestLeerChecks:
+         resultado = layout.leer_checks(contenido)
+ 
+         assert resultado["DNI"].tolist() == ["7144588"]  # ver nota arriba sobre normalización
++
++
++class TestOrdenYCelularEnElLayout:
++    """El reporte debe mostrar: Nombre, Apellidos, DNI, CELULAR, Grupo,
++    Asistencia AV, EF (AV) y luego TF (AV). El orden lo define el orden de
++    config.COLUMNAS_NOTAS_MOODLE, no el del archivo de Moodle."""
++
++    def test_el_celular_va_justo_despues_del_dni(self, construir_notas_xlsx):
++        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
++        resultado, _ = layout.aplicar_layout_notas(df)
++        columnas = list(resultado.columns)
++        assert columnas[columnas.index("DNI") + 1] == "Celular"
++
++    def test_orden_completo_con_ef_antes_que_tf(self, construir_notas_xlsx):
++        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
++        resultado, _ = layout.aplicar_layout_notas(df)
++        assert list(resultado.columns) == [
++            "Nombre", "Apellidos", "DNI", "Celular", "Grupo", "Asistencia AV", "EF (AV)", "TF (AV)",
++        ]
++
++    def test_el_orden_no_depende_del_orden_del_archivo_de_moodle(self, construir_notas_xlsx):
++        """En el export de Moodle la tarea final viene ANTES que el examen;
++        en el reporte final el examen va primero."""
++        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
++        columnas_moodle = list(df.columns)
++        assert columnas_moodle.index("Tarea:Tarea Final (Real)") < columnas_moodle.index("Cuestionario:Examen Final (Real)")
++        resultado, _ = layout.aplicar_layout_notas(df)
++        assert list(resultado.columns).index("EF (AV)") < list(resultado.columns).index("TF (AV)")
++
++    def test_el_celular_numerico_o_vacio_sale_como_texto_limpio(self, construir_notas_xlsx):
++        alumnos = [
++            {"nombre": "A", "apellidos": "A", "dni": "10000001", "asistencia": 1, "celular": 987654321},
++            {"nombre": "B", "apellidos": "B", "dni": "10000002", "asistencia": 1, "celular": None},
++            {"nombre": "C", "apellidos": "C", "dni": "10000003", "asistencia": 1, "celular": "912345678"},
++        ]
++        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(alumnos, con_tf=False, con_ef=False)))
++        resultado, _ = layout.aplicar_layout_notas(df)
++        assert list(resultado["Celular"]) == ["987654321", "", "912345678"]
++
++    def test_el_correo_sigue_descartandose(self, construir_notas_xlsx):
++        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
++        resultado, _ = layout.aplicar_layout_notas(df)
++        assert not any("orreo" in c or "irecci" in c for c in resultado.columns)

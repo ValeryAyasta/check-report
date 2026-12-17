@@ -13,6 +13,7 @@ from bs4 import BeautifulSoup
 from domain.excepciones import LoginError
 from infrastructure.moodle.settings import MoodleSettings
 
+
 logger = logging.getLogger(__name__)
 
 __all__ = ["MoodleSession", "LoginError"]

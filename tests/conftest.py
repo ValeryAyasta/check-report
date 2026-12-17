@@ -46,7 +46,7 @@ def _construir_notas_xlsx(alumnos: list[dict], con_tf: bool, con_ef: bool) -> by
 
     for a in alumnos:
         fila = [a["nombre"], a["apellidos"], int(a["dni"]), f"{a['dni']}@correo.com",
-                "999999999", a.get("grupo", "C11"), a["asistencia"]]
+                a.get("celular", "999999999"), a.get("grupo", "C11"), a["asistencia"]]
         if con_tf:
             fila.append(a.get("tf", 0))
         if con_ef:

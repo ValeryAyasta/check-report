@@ -160,3 +160,60 @@ class TestRateLimiting:
 
             respuesta_bloqueada = next(r for r in respuestas if r.status_code == 429)
             assert respuesta_bloqueada.get_json()["codigo"] == "LIMITE_DE_INTENTOS"
+
+
+class TestErroresHttpDelFramework:
+    """Un error HTTP del propio framework (413, 404, 405...) NO es un bug
+    de la app: debe conservar su código HTTP y responder con el mismo
+    contrato JSON { ok, error, codigo } que el resto de la API. Antes, un
+    archivo demasiado grande terminaba como 500 'ERROR_INTERNO' (el
+    `except Exception` de la vista se tragaba el RequestEntityTooLarge)
+    y, además, volcaba un traceback falso en los logs.
+    """
+
+    def test_cuerpo_mayor_al_limite_responde_413_y_no_500(self, monkeypatch, caplog):
+        monkeypatch.setitem(app_module.app.config, "MAX_CONTENT_LENGTH", 1024)
+        with app_module.app.test_client() as client:
+            token = _obtener_token_csrf(client)
+            with caplog.at_level("DEBUG"):
+                resp = client.post(
+                    "/generar-reporte",
+                    data={"csrf_token": token, "usuario": "u", "password": "p", "relleno": "x" * 5000},
+                )
+        assert resp.status_code == 413
+        cuerpo = resp.get_json()
+        assert cuerpo["ok"] is False
+        assert cuerpo["codigo"] == "ARCHIVO_DEMASIADO_GRANDE"
+        assert "error_id" not in cuerpo           # no es un error inesperado
+        assert not any(r.exc_info for r in caplog.records)   # y no hay traceback en el log
+
+    def test_el_mensaje_del_413_indica_el_limite_vigente(self, monkeypatch):
+        monkeypatch.setitem(app_module.app.config, "MAX_CONTENT_LENGTH", 2 * 1024 * 1024)
+        with app_module.app.test_client() as client:
+            token = _obtener_token_csrf(client)
+            resp = client.post(
+                "/generar-reporte",
+                data={"csrf_token": token, "relleno": "x" * (3 * 1024 * 1024)},
+            )
+        assert resp.status_code == 413
+        assert "2 MB" in resp.get_json()["error"]
+
+    def test_ruta_inexistente_responde_404_json(self):
+        with app_module.app.test_client() as client:
+            resp = client.get("/no-existe")
+        assert resp.status_code == 404
+        assert resp.is_json
+        assert resp.get_json()["ok"] is False
+        assert resp.get_json()["codigo"] == "HTTP_404"
+
+    def test_metodo_no_permitido_responde_405_json_con_cabecera_allow(self):
+        with app_module.app.test_client() as client:
+            resp = client.get("/generar-reporte")
+        assert resp.status_code == 405
+        assert resp.get_json()["codigo"] == "HTTP_405"
+        assert "POST" in resp.headers["Allow"]   # Flask la pone; el handler no debe perderla
+
+    def test_las_respuestas_de_error_tambien_llevan_cabeceras_de_seguridad(self):
+        with app_module.app.test_client() as client:
+            resp = client.get("/no-existe")
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"

@@ -33,6 +33,7 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.styles import PatternFill, Font, Border, Side, Alignment
+from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 import config
@@ -41,8 +42,8 @@ from domain.calculo_asistencia import (
     calcular_nota_asistencia,
     a_entero,
     fue_entregado,
-    calcular_aprobacion_final,
 )
+from domain.evaluacion_final import EvaluadorDeAprobacion, FuenteNota, IndicadorEvaluado
 # Re-exportada: el resto del proyecto sigue importando
 # `from infrastructure.excel.excel_writer import ReporteFinalError`.
 from domain.excepciones import ReporteFinalError
@@ -70,6 +71,14 @@ class ResultadoCalculo:
     tutores_procesados: list[str] = field(default_factory=list)
     archivos_tutor_sin_hoja_asistencia: list[str] = field(default_factory=list)
 
+    # Avisos sobre DE DÓNDE se tomaron las notas (ej: el curso tiene examen
+    # final pero la columna no llegó desde el aula virtual). Son por curso,
+    # no por alumno.
+    advertencias: list[str] = field(default_factory=list)
+
+
+TITULO_COLUMNA_MOTIVO = "Motivo condición final"
+ANCHO_COLUMNA_MOTIVO = 80  # los motivos son frases largas: ancho fijo + ajuste de línea
 
 BORDE_FINO = Border(
     left=Side(style="thin"), right=Side(style="thin"),
@@ -137,6 +146,10 @@ def _preparar_columnas(ws: Worksheet, curso: ConfiguracionCurso) -> dict:
         "tf_av": _col(mapa, "TF (AV)", obligatoria=False),
     }
 
+    # El trabajo final se toma del aula virtual si el curso lo sube allí Y la
+    # columna llegó en el reporte; si no, se toma del Drive de la tutora.
+    idx["tf_desde_av"] = bool(curso.trabajo_final_visible_en_av and idx["tf_av"])
+
     # "Grupo" no se usa para mostrar el grupo de Moodle: se llena con el
     # nombre del archivo de la tutora que trajo cada alumno, para poder
     # rastrear de qué Drive salió cada fila. Si ya existía (por venir del
@@ -189,6 +202,7 @@ def _procesar_archivo_tutor(
     archivo: Path, ws_main: Worksheet, dni_index: dict[str, int],
     idx: dict, curso: ConfiguracionCurso, resultado: ResultadoCalculo,
     filas_con_registro_drive: set[int],
+    evaluador: EvaluadorDeAprobacion, motivos_por_fila: dict[int, str],
 ) -> None:
     try:
         wb_tutor = openpyxl.load_workbook(archivo, data_only=True, read_only=True)
@@ -272,36 +286,45 @@ def _procesar_archivo_tutor(
             ws_main.cell(r, idx["asistencia_av"]).fill = PatternFill("solid", fgColor=config.COLOR_CELDA_INCONSISTENCIA)
 
         # -------- Examen Final --------
-        # "indicadores" junta las notas (0-20) que sí aplican a este curso,
-        # para el promedio final. Los "gates" (ef_resuelto / tf_entregado)
-        # son condiciones aparte: aunque el promedio dé bien, si el curso
-        # tiene examen y no lo resolvió (o tiene TF y no lo entregó), no
-        # aprueba igual.
-        indicadores = [nota_asist]
-        ef_resuelto = True
-        if curso.tiene_examen_final and idx["ef_drive"]:
-            ef_drive_raw = row[col_ef_t].value if len(row) > col_ef_t else None
-            ef_drive_val = a_entero(ef_drive_raw)
-            ws_main.cell(r, idx["ef_drive"], ef_drive_val)
-            if idx["ef_av"]:
-                val_ef_av = a_entero(ws_main.cell(r, idx["ef_av"]).value)
-                if val_ef_av != ef_drive_val:
+        # La nota que CUENTA sale SIEMPRE del aula virtual: en el Drive la
+        # tutora pudo olvidar anotarla o equivocarse. La columna "EF Drive"
+        # se conserva solo para comparar y resaltar la diferencia, de modo
+        # que se corrija el Drive.
+        #
+        # `indicadores` junta lo que el curso exige además de la asistencia
+        # (examen y/o trabajo final). Cada uno debe estar entregado Y entra al
+        # promedio con su nota (0-20): ver domain/evaluacion_final.py.
+        indicadores: list[IndicadorEvaluado] = []
+        if curso.tiene_examen_final:
+            ef_av_raw = ws_main.cell(r, idx["ef_av"]).value if idx["ef_av"] else None
+            if idx["ef_drive"]:
+                ef_drive_raw = row[col_ef_t].value if len(row) > col_ef_t else None
+                ef_drive_val = a_entero(ef_drive_raw)
+                ws_main.cell(r, idx["ef_drive"], ef_drive_val)
+                if idx["ef_av"] and a_entero(ef_av_raw) != ef_drive_val:
                     ws_main.cell(r, idx["ef_drive"]).fill = PatternFill("solid", fgColor=config.COLOR_CELDA_INCONSISTENCIA)
-            ef_resuelto = fue_entregado(ef_drive_raw)
-            indicadores.append(ef_drive_val)
+            indicadores.append(IndicadorEvaluado(
+                nombre="examen final", nota=a_entero(ef_av_raw), entregado=fue_entregado(ef_av_raw),
+                fuente=FuenteNota.AULA_VIRTUAL, verbo="resolvió",
+            ))
 
         # -------- Trabajo Final --------
-        tf_entregado = True
+        # Del aula virtual si el curso lo sube allí; si no, del Drive.
         if curso.tiene_trabajo_final and idx["tf_drive"]:
             tf_drive_raw = row[col_tf_t].value if len(row) > col_tf_t else None
             tf_drive_val = a_entero(tf_drive_raw)
             ws_main.cell(r, idx["tf_drive"], tf_drive_val)
-            if idx["tf_av"]:
-                val_tf_av = a_entero(ws_main.cell(r, idx["tf_av"]).value)
-                if val_tf_av != tf_drive_val:
-                    ws_main.cell(r, idx["tf_drive"]).fill = PatternFill("solid", fgColor=config.COLOR_CELDA_INCONSISTENCIA)
-            tf_entregado = fue_entregado(tf_drive_raw)
-            indicadores.append(tf_drive_val)
+            tf_av_raw = ws_main.cell(r, idx["tf_av"]).value if idx["tf_av"] else None
+            if idx["tf_av"] and a_entero(tf_av_raw) != tf_drive_val:
+                ws_main.cell(r, idx["tf_drive"]).fill = PatternFill("solid", fgColor=config.COLOR_CELDA_INCONSISTENCIA)
+            if idx["tf_desde_av"]:
+                tf_raw, fuente_tf = tf_av_raw, FuenteNota.AULA_VIRTUAL
+            else:
+                tf_raw, fuente_tf = tf_drive_raw, FuenteNota.DRIVE
+            indicadores.append(IndicadorEvaluado(
+                nombre="trabajo final", nota=a_entero(tf_raw), entregado=fue_entregado(tf_raw),
+                fuente=fuente_tf, verbo="entregó",
+            ))
 
         # -------- Devocionales (siempre, para todo curso) --------
         if ws_devo is not None:
@@ -314,17 +337,14 @@ def _procesar_archivo_tutor(
             ws_main.cell(r, idx["devo_pct"], pct_devo)
 
         # -------- estado final: APROBADO / DESAPROBADO --------
-        # La regla en sí (mínimo de asistencia + examen si aplica + TF
-        # si aplica + promedio >= umbral) vive en
-        # domain/calculo_asistencia.calcular_aprobacion_final — acá
-        # solo se arma la lista de notas a promediar (que depende de
-        # qué indicadores tiene ESTE curso) y se vuelca el resultado.
-        aprobo, _promedio = calcular_aprobacion_final(
-            clases_asistidas=total_asist,
-            notas_a_promediar=indicadores,
-            ef_resuelto=ef_resuelto,
-            tf_entregado=tf_entregado,
+        # La regla (mínimo de asistencia + examen/trabajo entregados +
+        # promedio >= umbral) y la explicación del motivo viven en
+        # domain/evaluacion_final.py; acá solo se vuelca el resultado.
+        evaluacion = evaluador.evaluar(
+            clases_asistidas=total_asist, nota_asistencia=nota_asist, indicadores=indicadores,
         )
+        aprobo = evaluacion.aprobo
+        motivos_por_fila[r] = evaluacion.motivo_texto
         celda_estado = ws_main.cell(r, idx["estado_final"], "APROBADO" if aprobo else "DESAPROBADO")
         if aprobo:
             celda_estado.fill = PatternFill("solid", fgColor=config.COLOR_APROBADO_FONDO)
@@ -333,6 +353,26 @@ def _procesar_archivo_tutor(
             celda_estado.fill = PatternFill("solid", fgColor=config.COLOR_DESAPROBADO_FONDO)
             celda_estado.font = Font(color=config.COLOR_DESAPROBADO_TEXTO, bold=True)
         celda_estado.alignment = Alignment(horizontal="center")
+
+
+def _avisar_fuentes_de_notas_no_disponibles(
+    idx: dict, curso: ConfiguracionCurso, resultado: ResultadoCalculo,
+) -> None:
+    """Avisa (una vez por reporte, no por alumno) cuando la fuente que
+    corresponde a una nota no llegó en el reporte de Moodle."""
+    if curso.tiene_examen_final and not idx["ef_av"]:
+        resultado.advertencias.append(
+            "El curso tiene examen final, pero la nota del examen NO llegó desde el aula virtual "
+            "(no se encontró su columna en el reporte de notas de Moodle). El examen se toma siempre "
+            "del aula virtual, así que ningún alumno figura como que lo resolvió: revisa el "
+            "patrón de esa columna en config.COLUMNAS_NOTAS_MOODLE o marca el curso como sin examen."
+        )
+    if curso.trabajo_final_visible_en_av and not idx["tf_av"]:
+        resultado.advertencias.append(
+            "El curso tiene trabajo final visible en el aula virtual, pero su nota NO llegó en el "
+            "reporte de notas de Moodle: se usó la nota del Drive de la tutora. Si el trabajo "
+            "final no se sube al aula virtual en este curso, marca esa opción en el formulario."
+        )
 
 
 # ============================================================
@@ -382,6 +422,18 @@ def _marcar_inconsistencias_clase_por_clase(ws_main: Worksheet, idx: dict, curso
 
         ws_main.cell(r, col_falta_check, _texto(faltan_check))
         ws_main.cell(r, col_falta_apreciacion, _texto(faltan_apreciacion))
+
+
+def _agregar_columna_de_motivo(ws_main: Worksheet, idx: dict, motivos_por_fila: dict[int, str]) -> int:
+    """Columna final que explica POR QUÉ un alumno no aprobó (queda vacía
+    si aprobó). Se escribe al final del proceso, no al preparar columnas,
+    para quedar a la derecha de todas las demás."""
+    col = _agregar_columna(ws_main, TITULO_COLUMNA_MOTIVO, idx["mapa"], idx["columnas_estilizadas"])
+    for r, motivo in motivos_por_fila.items():
+        if motivo:
+            celda = ws_main.cell(r, col, motivo)
+            celda.alignment = Alignment(wrap_text=True, vertical="top")
+    return col
 
 
 def _aplicar_formato_general(ws_main: Worksheet, columnas_estilizadas: set[int]) -> None:
@@ -449,6 +501,12 @@ def generar_reporte_final(
 
     resultado = ResultadoCalculo()
     idx = _preparar_columnas(ws_main, curso)
+    evaluador = EvaluadorDeAprobacion(
+        minimo_clases=config.NUM_CLASES_MINIMAS_PARA_APROBAR,
+        promedio_minimo=config.PROMEDIO_MINIMO_PARA_APROBAR,
+    )
+    motivos_por_fila: dict[int, str] = {}
+    _avisar_fuentes_de_notas_no_disponibles(idx, curso, resultado)
 
     dni_index: dict[str, int] = {}
     for r in range(2, ws_main.max_row + 1):
@@ -463,13 +521,18 @@ def generar_reporte_final(
 
     filas_con_registro_drive: set[int] = set()
     for archivo in archivos_tutores:
-        _procesar_archivo_tutor(archivo, ws_main, dni_index, idx, curso, resultado, filas_con_registro_drive)
+        _procesar_archivo_tutor(
+            archivo, ws_main, dni_index, idx, curso, resultado, filas_con_registro_drive,
+            evaluador, motivos_por_fila,
+        )
 
     if resultado.dnis_no_encontrados_en_drive_pero_no_en_moodle:
+        # Solo el CONTEO va al log: los alumnos pueden ser menores de
+        # edad y el DNI es un dato personal. El detalle viaja en
+        # `resultado` hacia la usuaria autenticada, no al log del servidor.
         logger.warning(
-            "%d DNI(s) están en Drive pero no en el reporte de Moodle: %s",
+            "%d DNI(s) están en Drive pero no en el reporte de Moodle",
             len(resultado.dnis_no_encontrados_en_drive_pero_no_en_moodle),
-            sorted(set(resultado.dnis_no_encontrados_en_drive_pero_no_en_moodle)),
         )
 
     # Alumnos que SÍ están en el reporte de Moodle pero cuya fila nunca
@@ -479,16 +542,21 @@ def generar_reporte_final(
         nombre = ws_main.cell(r, idx["nombre"]).value
         dni = ws_main.cell(r, idx["dni"]).value
         resultado.alumnos_en_moodle_sin_registro_en_drive.append(f"{nombre} ({dni})")
+        motivos_por_fila[r] = "Sin registro en el Drive de ninguna tutora: no se pudo evaluar"
     if resultado.alumnos_en_moodle_sin_registro_en_drive:
+        # Igual que arriba: solo el conteo (el detalle trae nombre + DNI).
         logger.warning(
-            "%d alumno(s) están en Moodle pero ninguna tutora tiene su registro en Drive: %s",
+            "%d alumno(s) están en Moodle pero ninguna tutora tiene su registro en Drive",
             len(resultado.alumnos_en_moodle_sin_registro_en_drive),
-            resultado.alumnos_en_moodle_sin_registro_en_drive,
         )
 
     _marcar_inconsistencias_clase_por_clase(ws_main, idx, curso)
+    # Se agrega DESPUÉS de "Falta check" / "Falta apreciación" para que quede
+    # como la última columna de la hoja.
+    col_motivo = _agregar_columna_de_motivo(ws_main, idx, motivos_por_fila)
     _aplicar_formato_general(ws_main, idx["columnas_estilizadas"])
     autoajustar_columnas(ws_main)
+    ws_main.column_dimensions[get_column_letter(col_motivo)].width = ANCHO_COLUMNA_MOTIVO
 
     wb_main.save(out_path)
     logger.info("Archivo final generado: %s", out_path)

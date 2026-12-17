@@ -88,3 +88,46 @@ class TestLeerChecks:
         resultado = layout.leer_checks(contenido)
 
         assert resultado["DNI"].tolist() == ["7144588"]  # ver nota arriba sobre normalización
+
+
+class TestOrdenYCelularEnElLayout:
+    """El reporte debe mostrar: Nombre, Apellidos, DNI, CELULAR, Grupo,
+    Asistencia AV, EF (AV) y luego TF (AV). El orden lo define el orden de
+    config.COLUMNAS_NOTAS_MOODLE, no el del archivo de Moodle."""
+
+    def test_el_celular_va_justo_despues_del_dni(self, construir_notas_xlsx):
+        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
+        resultado, _ = layout.aplicar_layout_notas(df)
+        columnas = list(resultado.columns)
+        assert columnas[columnas.index("DNI") + 1] == "Celular"
+
+    def test_orden_completo_con_ef_antes_que_tf(self, construir_notas_xlsx):
+        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
+        resultado, _ = layout.aplicar_layout_notas(df)
+        assert list(resultado.columns) == [
+            "Nombre", "Apellidos", "DNI", "Celular", "Grupo", "Asistencia AV", "EF (AV)", "TF (AV)",
+        ]
+
+    def test_el_orden_no_depende_del_orden_del_archivo_de_moodle(self, construir_notas_xlsx):
+        """En el export de Moodle la tarea final viene ANTES que el examen;
+        en el reporte final el examen va primero."""
+        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
+        columnas_moodle = list(df.columns)
+        assert columnas_moodle.index("Tarea:Tarea Final (Real)") < columnas_moodle.index("Cuestionario:Examen Final (Real)")
+        resultado, _ = layout.aplicar_layout_notas(df)
+        assert list(resultado.columns).index("EF (AV)") < list(resultado.columns).index("TF (AV)")
+
+    def test_el_celular_numerico_o_vacio_sale_como_texto_limpio(self, construir_notas_xlsx):
+        alumnos = [
+            {"nombre": "A", "apellidos": "A", "dni": "10000001", "asistencia": 1, "celular": 987654321},
+            {"nombre": "B", "apellidos": "B", "dni": "10000002", "asistencia": 1, "celular": None},
+            {"nombre": "C", "apellidos": "C", "dni": "10000003", "asistencia": 1, "celular": "912345678"},
+        ]
+        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(alumnos, con_tf=False, con_ef=False)))
+        resultado, _ = layout.aplicar_layout_notas(df)
+        assert list(resultado["Celular"]) == ["987654321", "", "912345678"]
+
+    def test_el_correo_sigue_descartandose(self, construir_notas_xlsx):
+        df = pd.read_excel(io.BytesIO(construir_notas_xlsx(ALUMNOS_BASE, con_tf=True, con_ef=True)))
+        resultado, _ = layout.aplicar_layout_notas(df)
+        assert not any("orreo" in c or "irecci" in c for c in resultado.columns)

@@ -132,6 +132,7 @@ def ejecutar_pipeline(
     ruta_final, calculo = generar_reporte_final(ruta_reporte, tutores_dir, ruta_final, curso)
 
     advertencias = list(resultado_unido.advertencias)
+    advertencias.extend(calculo.advertencias)
 
     if alumnos_recuperados:
         advertencias.append(

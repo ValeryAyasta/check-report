@@ -23,6 +23,7 @@ import unicodedata
 import pandas as pd
 
 import config
+from domain.celular import Celular
 from infrastructure.dni import normalizar_dni
 # Re-exportada: el resto del proyecto y los tests siguen importando
 # `from infrastructure.excel.layout_moodle import LayoutMoodleError`.
@@ -102,6 +103,7 @@ def aplicar_layout_notas(df_notas: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     df = df[list(columnas_finales.keys())].rename(columns=columnas_finales)
     df["DNI"] = normalizar_dni(df["DNI"])
+    df["Celular"] = df["Celular"].map(lambda valor: str(Celular.desde_celda(valor)))
     logger.info(
         "Layout de notas aplicado. Columnas finales: %s | Indicadores detectados: %s",
         list(df.columns), indicadores,
